@@ -10,6 +10,7 @@ Proyecto académico de Ingeniería de Sistemas.
 
 | Problema del comedor | Qué hace la app |
 |---|---|
+| [Alimenta Perú](https://github.com/will-28285/alimenta-peru) | App móvil para comedores populares: inventario, alertas y reservas | Flutter, Firebase, Python |
 | Los insumos se acaban sin aviso | Proyecta el consumo y alerta con al menos 48 horas de anticipación |
 | Los alimentos vencen en el almacén | Usa primero los lotes que vencen antes (FEFO) y muestra un semáforo |
 | La señal de internet falla | El inventario y los menús funcionan sin conexión y se sincronizan después |
