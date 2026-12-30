@@ -10,7 +10,6 @@ Proyecto académico de Ingeniería de Sistemas.
 
 | Problema del comedor | Qué hace la app |
 |---|---|
-
 | Los insumos se acaban sin aviso | Proyecta el consumo y alerta con al menos 48 horas de anticipación |
 | Los alimentos vencen en el almacén | Usa primero los lotes que vencen antes (FEFO) y muestra un semáforo |
 | La señal de internet falla | El inventario y los menús funcionan sin conexión y se sincronizan después |
@@ -18,6 +17,12 @@ Proyecto académico de Ingeniería de Sistemas.
 | Los registros están en papel | Genera reportes en PDF e indicadores de gestión |
 
 Tiene tres roles: administrador, cocina y comensal.
+
+## Pantallas
+
+| Panel principal | Trabajo sin conexión | Vencimientos | Reportes en PDF |
+|---|---|---|---|
+| <img src="docs/img/panel.png" width="200" alt="Panel del administrador con los módulos disponibles"> | <img src="docs/img/sin_conexion.png" width="200" alt="Inventario con aviso de trabajo sin conexión"> | <img src="docs/img/vencimientos.png" width="200" alt="Lista de insumos por fecha de vencimiento"> | <img src="docs/img/reportes_pdf.png" width="200" alt="Opciones para exportar reportes en PDF"> |
 
 ## Tecnologías
 
