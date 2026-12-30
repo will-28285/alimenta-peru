@@ -1,0 +1,451 @@
+import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'package:provider/provider.dart';
+import 'package:alimentaperu_app/viewmodels/login_viewmodel.dart';
+
+// SOLUCIÓN: Rutas relativas porque los 3 archivos ahora son "vecinos" en la carpeta "comensal"
+import 'donacion_view.dart';
+import 'menu_diario_view.dart';
+
+class ComensalDashboardView extends StatelessWidget {
+  const ComensalDashboardView({super.key});
+
+  void _cerrarSesion(BuildContext context) {
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+        title: Text(
+          "¿Cerrar Sesión?",
+          style: GoogleFonts.atkinsonHyperlegible(fontWeight: FontWeight.w600),
+        ),
+        content: Text(
+          "¿Estás seguro que deseas salir de tu cuenta?",
+          style: GoogleFonts.atkinsonHyperlegible(),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: Text(
+              "Cancelar",
+              style: GoogleFonts.atkinsonHyperlegible(color: Colors.grey),
+            ),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.redAccent,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+            onPressed: () async {
+              await context.read<LoginViewModel>().cerrarSesion();
+              if (context.mounted) {
+                Navigator.pushNamedAndRemoveUntil(
+                  context,
+                  '/login',
+                  (route) => false,
+                );
+              }
+            },
+            child: Text(
+              "Salir",
+              style: GoogleFonts.atkinsonHyperlegible(color: Colors.white),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _fechaHoy() {
+    final now = DateTime.now();
+    const dias = [
+      'Lunes',
+      'Martes',
+      'Miércoles',
+      'Jueves',
+      'Viernes',
+      'Sábado',
+      'Domingo',
+    ];
+    const meses = [
+      'enero',
+      'febrero',
+      'marzo',
+      'abril',
+      'mayo',
+      'junio',
+      'julio',
+      'agosto',
+      'septiembre',
+      'octubre',
+      'noviembre',
+      'diciembre',
+    ];
+    return '${dias[now.weekday - 1]}, ${now.day} de ${meses[now.month - 1]}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final String userName = context.read<LoginViewModel>().nombreParaSaludo;
+
+    const Color darkGreen = Color(0xFF1A4D2E);
+    const Color bgColor = Color(0xFFF0F4F1);
+    const Color cardBorder = Color(0xFFBDDAC8);
+    const Color textDark = Color(0xFF1C3326);
+    const Color textMuted = Color(0xFF4F6F5E);
+
+    return Scaffold(
+      backgroundColor: bgColor,
+      body: Column(
+        children: [
+          // HEADER
+          Container(
+            color: darkGreen,
+            child: SafeArea(
+              bottom: false,
+              child: Stack(
+                children: [
+                  Positioned(
+                    top: -50,
+                    right: -50,
+                    child: Container(
+                      width: 160,
+                      height: 160,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: Colors.white.withValues(alpha: 0.05),
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    bottom: -30,
+                    left: 40,
+                    child: Container(
+                      width: 90,
+                      height: 90,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: Colors.white.withValues(alpha: 0.04),
+                      ),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(22, 12, 22, 28),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Row(
+                              children: [
+                                Container(
+                                  width: 30,
+                                  height: 30,
+                                  decoration: BoxDecoration(
+                                    color: Colors.white.withValues(alpha: 0.15),
+                                    borderRadius: BorderRadius.circular(9),
+                                  ),
+                                  child: const Center(
+                                    child: Text(
+                                      '🌿',
+                                      style: TextStyle(fontSize: 16),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                Text(
+                                  'Alimenta Perú',
+                                  style: GoogleFonts.atkinsonHyperlegible(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w500,
+                                    color: Colors.white.withValues(alpha: 0.8),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            IconButton(
+                              tooltip: 'Cerrar sesión',
+                              onPressed: () => _cerrarSesion(context),
+                              style: IconButton.styleFrom(
+                                minimumSize: const Size(48, 48),
+                                backgroundColor: Colors.white.withValues(
+                                  alpha: 0.12,
+                                ),
+                                side: BorderSide(
+                                  color: Colors.white.withValues(alpha: 0.3),
+                                ),
+                              ),
+                              icon: const Icon(
+                                Icons.logout_rounded,
+                                size: 22,
+                                color: Colors.white,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 18),
+                        Text(
+                          'Bienvenido',
+                          style: GoogleFonts.atkinsonHyperlegible(
+                            fontSize: 14,
+                            letterSpacing: 1.4,
+                            color: Colors.white.withValues(alpha: 0.85),
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          '¡Hola, $userName!',
+                          style: GoogleFonts.atkinsonHyperlegible(
+                            fontSize: 28,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.white,
+                            height: 1.15,
+                          ),
+                        ),
+                        Text(
+                          "COMEDOR VILLA EL SALVADOR",
+                          style: GoogleFonts.atkinsonHyperlegible(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w500,
+                            color: Colors
+                                .white, // Color blanco suave para no saturar
+                            letterSpacing:
+                                1.2, // Un poco de espacio entre letras para estilo premium
+                          ),
+                        ),
+
+                        const SizedBox(height: 5),
+                        Text(
+                          '¿Qué te gustaría hacer hoy?',
+                          style: GoogleFonts.atkinsonHyperlegible(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w300,
+                            color: Colors.white.withValues(alpha: 0.85),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.1),
+                            borderRadius: BorderRadius.circular(20),
+                            border: Border.all(
+                              color: Colors.white.withValues(alpha: 0.15),
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(
+                                Icons.calendar_today_rounded,
+                                size: 11,
+                                color: Colors.white70,
+                              ),
+                              const SizedBox(width: 5),
+                              Text(
+                                _fechaHoy(),
+                                style: GoogleFonts.atkinsonHyperlegible(
+                                  fontSize: 14,
+                                  color: Colors.white.withValues(alpha: 0.75),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+
+          // BODY
+          Expanded(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(18, 20, 18, 24),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'ACCIONES',
+                    style: GoogleFonts.atkinsonHyperlegible(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                      letterSpacing: 1.4,
+                      color: textMuted,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+
+                  // TARJETA DE MENÚ
+                  _buildDashboardCard(
+                    context,
+                    title: 'Ver menú de hoy',
+                    subtitle: 'Consulta los platos programados',
+                    icon: Icons.restaurant_menu_rounded,
+                    accentColor: const Color(0xFFE8924A),
+                    iconBg: const Color(0xFFFFF0E4),
+                    iconColor: const Color(0xFFC86A1A),
+                    cardBorderColor: cardBorder,
+                    textDark: textDark,
+                    textMuted: textMuted,
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const MenuDiarioView()),
+                    ),
+                  ),
+
+                  // TARJETA DE DONACIÓN
+                  const SizedBox(height: 12),
+                  _buildDashboardCard(
+                    context,
+                    title: 'Donación voluntaria',
+                    subtitle: 'Apoya con dinero o abarrotes',
+                    icon: Icons.volunteer_activism_rounded,
+                    accentColor: const Color(0xFFD65A5A),
+                    iconBg: const Color(0xFFFFF2F2),
+                    iconColor: const Color(0xFFA83E3E),
+                    cardBorderColor: cardBorder,
+                    textDark: textDark,
+                    textMuted: textMuted,
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(builder: (_) => const DonacionView()),
+                    ),
+                  ),
+
+                  // ENCUESTA TAM
+                  const SizedBox(height: 12),
+                  _buildDashboardCard(
+                    context,
+                    title: 'Tu opinión',
+                    subtitle: 'Encuesta sobre el uso de la app',
+                    icon: Icons.rate_review_rounded,
+                    accentColor: const Color(0xFFF9A825),
+                    iconBg: const Color(0xFFFFF8E1),
+                    iconColor: const Color(0xFFF57F17),
+                    cardBorderColor: cardBorder,
+                    textDark: textDark,
+                    textMuted: textMuted,
+                    onTap: () => Navigator.pushNamed(context, '/encuesta_tam'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDashboardCard(
+    BuildContext context, {
+    required String title,
+    required String subtitle,
+    required IconData icon,
+    required Color accentColor,
+    required Color iconBg,
+    required Color iconColor,
+    required Color cardBorderColor,
+    required Color textDark,
+    required Color textMuted,
+    required VoidCallback onTap,
+  }) {
+    return Material(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(18),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(18),
+        child: Container(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: cardBorderColor.withValues(alpha: 0.55)),
+          ),
+          child: Stack(
+            children: [
+              Positioned(
+                top: 0,
+                left: 0,
+                bottom: 0,
+                child: Container(
+                  width: 4,
+                  decoration: BoxDecoration(
+                    color: accentColor,
+                    borderRadius: const BorderRadius.only(
+                      topLeft: Radius.circular(18),
+                      bottomLeft: Radius.circular(18),
+                    ),
+                  ),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  vertical: 16,
+                  horizontal: 16,
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 48,
+                      height: 48,
+                      decoration: BoxDecoration(
+                        color: iconBg,
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: Icon(icon, size: 24, color: iconColor),
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            title,
+                            style: GoogleFonts.atkinsonHyperlegible(
+                              fontSize: 17,
+                              fontWeight: FontWeight.bold,
+                              color: textDark,
+                            ),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            subtitle,
+                            style: GoogleFonts.atkinsonHyperlegible(
+                              fontSize: 14,
+                              color: textMuted,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Container(
+                      width: 28,
+                      height: 28,
+                      decoration: const BoxDecoration(
+                        color: Color(0xFFEEF3EE),
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(
+                        Icons.chevron_right_rounded,
+                        size: 18,
+                        color: Color(0xFF3B7A57),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

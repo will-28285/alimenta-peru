@@ -1,0 +1,4 @@
+scikit-learn>=1.5
+numpy>=2.0
+# Solo para exportar_datos.py y entrenar.py --subir
+firebase-admin>=6.5

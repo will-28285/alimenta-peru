@@ -1,0 +1,454 @@
+rules_version = '2';
+
+// Reglas por rol (fase 1). Roles en usuarios/{uid}.rol: admin, cocina, comensal.
+// La misma matriz de acceso de pantallas está en lib/data/roles.dart.
+// Todo lo no listado queda denegado.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function autenticado() {
+      return request.auth != null;
+    }
+
+    function rol() {
+      return get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.rol;
+    }
+
+    function esAdmin() {
+      return autenticado() && rol() == 'admin';
+    }
+
+    // Personal del comedor: administración y cocina/almacén.
+    function esPersonal() {
+      return autenticado() && rol() in ['admin', 'cocina'];
+    }
+
+    function esDueno(campo) {
+      return autenticado() && resource.data[campo] == request.auth.uid;
+    }
+
+    function soloCambia(campos) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(campos);
+    }
+
+    // ── Sincronización offline-first ──────────────────────────────
+    // `_sync_ts` es la hora del servidor de la última escritura: la
+    // descarga incremental depende de ella, así que el cliente no puede
+    // inventarla (solo serverTimestamp o dejarla como estaba).
+    function syncTsOk() {
+      let d = request.resource.data;
+      return !('_sync_ts' in d)
+        || d._sync_ts == request.time
+        || (resource != null && resource.data.get('_sync_ts', null) == d._sync_ts);
+    }
+
+    // HLC = milisegundos * 1000 + contador. No se acepta una marca más de
+    // 5 minutos en el futuro: un teléfono con la hora adelantada ganaría
+    // todos los conflictos.
+    function hlcOk() {
+      let d = request.resource.data;
+      return d.hlc is int
+        && d.hlc <= (request.time.toMillis() + 300000) * 1000
+        && d.device_id is string;
+    }
+
+    // Last-write-wins también en el servidor: un cambio viejo que llega
+    // tarde no pisa a uno más reciente.
+    function lwwGana() {
+      let d = request.resource.data;
+      let r = resource.data;
+      return !('hlc' in r)
+        || d.hlc > r.hlc
+        || (d.hlc == r.hlc && d.device_id > r.get('device_id', ''));
+    }
+
+    function escrituraLww() {
+      return esPersonal() && hlcOk() && syncTsOk()
+        && (resource == null || lwwGana());
+    }
+
+    // ── RF-08: reservas ───────────────────────────────────────────
+    // Día de hoy en Lima (UTC-5) como AAAAMMDD, con la hora del servidor:
+    // cambiar la hora del teléfono no permite saltarse el límite.
+    function diaLima() {
+      let t = request.time - duration.value(5, 'h');
+      return t.year() * 10000 + t.month() * 100 + t.day();
+    }
+
+    // Minutos desde la medianoche en Lima, con la hora del servidor.
+    function minutosLima() {
+      let t = request.time - duration.value(5, 'h');
+      return t.hours() * 60 + t.minutes();
+    }
+
+    // Horario del servicio (Configuracion/horario_reservas); si no existe,
+    // los valores por defecto: reservar hasta las 11:00 y liberar hasta las
+    // 12:30.
+    function horario(campo, defecto) {
+      let ref = /databases/$(database)/documents/Configuracion/horario_reservas;
+      return exists(ref) ? get(ref).data.get(campo, defecto) : defecto;
+    }
+
+    function faltasDoc(uid) {
+      return /databases/$(database)/documents/faltas_comensal/$(uid);
+    }
+
+    // Con 3 faltas en 30 días el comensal no reserva por 7 días.
+    function sinBloqueo(uid) {
+      return !exists(faltasDoc(uid))
+        || get(faltasDoc(uid)).data.get('bloqueadoHasta', 0) < diaLima();
+    }
+
+    function reservaDoc(id) {
+      return /databases/$(database)/documents/reservas/$(id);
+    }
+
+    function usuarioDoc(uid) {
+      return /databases/$(database)/documents/usuarios/$(uid);
+    }
+
+    function menuDoc(menuId) {
+      return /databases/$(database)/documents/Menues/$(menuId);
+    }
+
+    // Máximo 2 reservas al día, y cada reserva resta una ración del menú
+    // en la misma transacción.
+    function reservaValida() {
+      let antes = resource.data;
+      let despues = request.resource.data;
+      let mismoDia = antes.get('diaReserva', 0) == diaLima();
+      let menuId = despues.ultimoMenuReservado;
+      return despues.diaReserva == diaLima()
+        && minutosLima() < horario('corteReserva', 660)
+        && sinBloqueo(request.auth.uid)
+        && despues.conteoReservas <= 2
+        && ((mismoDia && despues.conteoReservas == antes.get('conteoReservas', 0) + 1)
+            || (!mismoDia && despues.conteoReservas == 1))
+        && getAfter(menuDoc(menuId)).data.raciones
+           == get(menuDoc(menuId)).data.raciones - 1;
+    }
+
+    // La resta de una ración solo es válida junto con una reserva del usuario.
+    function acompanaReserva(menuId) {
+      let despues = getAfter(usuarioDoc(request.auth.uid)).data;
+      let antes = get(usuarioDoc(request.auth.uid)).data;
+      return despues.get('ultimoMenuReservado', '') == menuId
+        && despues.get('diaReserva', 0) == diaLima()
+        && (despues.get('conteoReservas', 0) != antes.get('conteoReservas', 0)
+            || antes.get('diaReserva', 0) != diaLima());
+    }
+
+    // ── Usuarios y padrón ─────────────────────────────────────────
+    // Un comensal solo lee su propio documento: no puede listar el padrón.
+    match /usuarios/{uid} {
+      allow get: if autenticado() && (request.auth.uid == uid || esAdmin());
+      allow list: if esAdmin();
+
+      // Autorregistro: siempre como comensal, solo con los datos del
+      // formulario de registro y con la aceptación del uso de datos
+      // personales (Ley N.° 29733), fechada por el servidor.
+      allow create: if esAdmin()
+        || (autenticado() && request.auth.uid == uid
+            && request.resource.data.rol == 'comensal'
+            && request.resource.data.consentimiento_datos == true
+            && request.resource.data.consentimiento_fecha == request.time
+            && request.resource.data.keys().hasOnly(['nombre', 'apellido',
+                 'dni', 'edad', 'email', 'comedor', 'rol', 'fecha_registro',
+                 'consentimiento_datos', 'consentimiento_fecha']));
+
+      // El propio usuario no puede cambiar su rol. El conteo de reservas
+      // solo cambia con una reserva válida (ver reservaValida).
+      allow update: if esAdmin()
+        || (autenticado() && request.auth.uid == uid
+            && soloCambia(['nombre', 'apellido', 'edad']))
+        || (autenticado() && request.auth.uid == uid
+            && soloCambia(['conteoReservas', 'diaReserva', 'ultimoMenuReservado'])
+            && reservaValida());
+
+      allow delete: if esAdmin();
+
+      // Solo se escribe junto con una reserva válida del mismo usuario.
+      match /historial_reservas/{reservaId} {
+        allow read: if autenticado() && (request.auth.uid == uid || esAdmin());
+        allow create: if autenticado() && request.auth.uid == uid
+          && request.resource.data.menuId
+             == getAfter(usuarioDoc(uid)).data.get('ultimoMenuReservado', '')
+          && acompanaReserva(request.resource.data.menuId);
+      }
+    }
+
+    // ── Inventario: solo personal del comedor ─────────────────────
+    // RF-02/RF-03: ningún lote entra con cantidad <= 0 ni queda negativo.
+    match /Productos/{loteId} {
+      allow read: if esPersonal();
+      allow create: if esPersonal() && syncTsOk()
+        && request.resource.data.cantidad is number
+        && request.resource.data.cantidad > 0;
+      allow update: if esPersonal() && syncTsOk()
+        && request.resource.data.cantidad is number
+        && request.resource.data.cantidad >= 0;
+      allow delete: if esAdmin();
+    }
+    match /Movimientos/{movId} {
+      allow read, write: if esPersonal();
+    }
+    // Salidas extraordinarias: tipo y motivo obligatorios.
+    match /Salidas/{salidaId} {
+      allow read: if esPersonal();
+      allow create: if esPersonal() && syncTsOk()
+        && request.resource.data.tipo in ['MERMA', 'TRANSFERENCIA', 'AJUSTE']
+        && request.resource.data.get('causa', 'OTRA') in ['VENCIMIENTO', 'DETERIORO', 'OTRA']
+        && request.resource.data.cantidad_utilizada > 0
+        && request.resource.data.motivo is string
+        && request.resource.data.motivo.size() > 0;
+      allow update, delete: if esAdmin();
+    }
+    // RF-04: alertas DRA, un documento por episodio (ver MaquinaAlertas).
+    match /alertas_prediccion/{alertaId} {
+      allow read: if esPersonal();
+      allow create, update: if escrituraLww()
+        && request.resource.data.nivel in ['critico', 'medio']
+        && request.resource.data.estado in ['activa', 'reconocida', 'resuelta'];
+      allow delete: if esAdmin();
+    }
+
+    // Quiebres de stock, conteos físicos y predicciones (indicadores).
+    match /quiebres_stock/{id} {
+      allow read: if esPersonal();
+      allow create, update: if escrituraLww()
+        && request.resource.data.inicio is timestamp;
+      allow delete: if esAdmin();
+    }
+    match /conteos_inventario/{id} {
+      allow read: if esPersonal();
+      allow create, update: if escrituraLww()
+        && request.resource.data.fisico is number
+        && request.resource.data.fisico >= 0
+        && request.resource.data.digital is number;
+      allow delete: if esAdmin();
+    }
+    match /predicciones_consumo/{id} {
+      allow read: if esPersonal();
+      allow create, update: if escrituraLww()
+        && request.resource.data.predicho is number
+        && request.resource.data.predicho >= 0;
+      allow delete: if esAdmin();
+    }
+
+    // Marca de cada operación de la cola offline: la crea la misma
+    // transacción que la aplica, así una operación repetida no se aplica
+    // dos veces. Es la base del indicador de transacciones sincronizadas.
+    // `uid` es quien hizo el cambio; en un teléfono compartido puede
+    // enviarlo otra persona del personal más tarde.
+    function marcaValida() {
+      return request.resource.data.uid is string
+        && request.resource.data.sincronizada_en == request.time
+        && request.resource.data.resultado in ['aplicada',
+             'aplicada_con_faltante', 'descartada_lww', 'rechazada'];
+    }
+
+    match /sync_ops/{opId} {
+      // La transacción de sincronización consulta la marca antes de aplicar
+      // (cocina también sincroniza). Listarlas es solo para el admin.
+      allow get: if esPersonal();
+      allow list: if esAdmin();
+      allow create: if esPersonal() && marcaValida();
+      // Solo una marca "rechazada" se reemplaza (al reintentar); una
+      // operación aplicada no se vuelve a marcar.
+      allow update: if esPersonal() && marcaValida()
+        && resource.data.resultado == 'rechazada';
+      allow delete: if esAdmin();
+    }
+
+    // ── Menús ─────────────────────────────────────────────────────
+    match /Menues/{menuId} {
+      allow read: if autenticado();
+      allow create: if esPersonal() && syncTsOk();
+      allow delete: if esPersonal();
+      // El comensal solo puede restar una ración, nunca bajar de cero, y
+      // únicamente dentro de una reserva.
+      allow update: if (esPersonal() && syncTsOk())
+        || (autenticado()
+            && soloCambia(['raciones', 'reservadas', '_sync_ts'])
+            && syncTsOk()
+            && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['reservadas'])
+                || request.resource.data.reservadas == resource.data.get('reservadas', 0) + 1)
+            && request.resource.data.raciones == resource.data.raciones - 1
+            && request.resource.data.raciones >= 0
+            && acompanaReserva(menuId))
+        // Liberación voluntaria: la ración vuelve al stock (una sola vez).
+        || (autenticado()
+            && soloCambia(['raciones', 'reservadas', 'liberadas',
+                           'ultimaLiberacion', '_sync_ts'])
+            && syncTsOk()
+            && request.resource.data.raciones == resource.data.raciones + 1
+            && request.resource.data.liberadas
+               == resource.data.get('liberadas', 0) + 1
+            && request.resource.data.reservadas
+               == (resource.data.get('reservadas', 0) > 0
+                   ? resource.data.get('reservadas', 0) - 1 : 0)
+            && liberacionPropia(menuId));
+    }
+
+    // ── Ciclo de vida de las reservas ─────────────────────────────
+    // La reserva del comensal que se libera en esta misma transacción.
+    function liberacionPropia(menuId) {
+      let id = request.resource.data.ultimaLiberacion;
+      let antes = get(reservaDoc(id)).data;
+      return antes.uid == request.auth.uid
+        && antes.menuId == menuId
+        && antes.estado == 'RESERVADA'
+        && getAfter(reservaDoc(id)).data.estado == 'LIBERADA_VOLUNTARIA';
+    }
+
+    // Un documento por ración. El comensal crea la suya junto con la
+    // reserva (misma transacción) y solo puede liberarla antes del corte.
+    // Validar, entregar, liberar por tolerancia, reasignar y cerrar el día
+    // lo hace el personal.
+    match /reservas/{reservaId} {
+      allow get: if autenticado()
+        && (esPersonal() || resource.data.uid == request.auth.uid);
+      allow list: if esPersonal()
+        || (autenticado() && resource.data.uid == request.auth.uid);
+
+      allow create: if autenticado()
+        && request.resource.data.keys().hasOnly(['uid', 'nombre', 'dni',
+             'menuId', 'plato', 'dia', 'estado', 'creada', 'actualizada'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.estado == 'RESERVADA'
+        && request.resource.data.dia == diaLima()
+        && request.resource.data.creada == request.time
+        && request.resource.data.dni
+           == string(get(usuarioDoc(request.auth.uid)).data.get('dni', ''))
+        && request.resource.data.menuId
+           == getAfter(usuarioDoc(request.auth.uid)).data.get('ultimoMenuReservado', '')
+        && acompanaReserva(request.resource.data.menuId);
+
+      allow update: if esPersonal()
+        || (autenticado()
+            && resource.data.uid == request.auth.uid
+            && resource.data.estado == 'RESERVADA'
+            && resource.data.dia == diaLima()
+            && minutosLima() < horario('corteLiberacion', 750)
+            && soloCambia(['estado', 'actualizada', 'liberada', 'historial'])
+            && request.resource.data.estado == 'LIBERADA_VOLUNTARIA'
+            && request.resource.data.liberada == 'voluntaria'
+            && getAfter(menuDoc(resource.data.menuId)).data.raciones
+               == get(menuDoc(resource.data.menuId)).data.raciones + 1);
+
+      allow delete: if esAdmin();
+    }
+
+    // Faltas (NO_SHOW) y bloqueo por comensal. Van aparte de `usuarios`
+    // para que la cocina las registre sin leer datos personales.
+    match /faltas_comensal/{uid} {
+      allow get: if autenticado() && (request.auth.uid == uid || esPersonal());
+      allow list: if esPersonal();
+      allow write: if esPersonal()
+        && request.resource.data.uid == uid
+        && request.resource.data.faltas is list
+        && request.resource.data.faltas.size() <= 31;
+    }
+
+    // ── Adopción tecnológica ──────────────────────────────────────
+    // Encuesta TAM: una por persona y mes; id = uid_AAAA-MM.
+    match /encuestas_tam/{id} {
+      // get por id: el id empieza con el uid, así se puede consultar la
+      // encuesta propia aunque todavía no exista.
+      allow get: if esAdmin()
+        || (autenticado() && id.matches(request.auth.uid + '_[0-9]{4}-[0-9]{2}'));
+      allow list: if esAdmin()
+        || (autenticado() && resource.data.uid == request.auth.uid);
+      allow create, update: if autenticado()
+        && request.resource.data.uid == request.auth.uid
+        && id == request.auth.uid + '_' + request.resource.data.periodo
+        && request.resource.data.respuestas is map
+        && request.resource.data.respuestas.size() <= 20;
+      allow delete: if esAdmin();
+    }
+
+    // Uso diario (usuarios activos recurrentes); id = uid_AAAAMMDD.
+    match /actividad_usuarios/{id} {
+      allow read: if esAdmin();
+      allow create, update: if autenticado()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.dia is int
+        && id == request.auth.uid + '_' + string(request.resource.data.dia);
+      allow delete: if esAdmin();
+    }
+
+    match /cocineras/{cocineraId} {
+      allow read: if esPersonal();
+      allow write: if esAdmin();
+    }
+
+    match /Configuracion/{docId} {
+      allow read: if autenticado();
+      allow write: if esAdmin();
+    }
+
+    // ── Donaciones ────────────────────────────────────────────────
+    match /Donaciones/{donacionId} {
+      allow read: if esAdmin() || esDueno('donanteID');
+      // RF-02: cantidad positiva y vencimiento no pasado (se tolera el día
+      // de hoy, porque el selector de fecha devuelve la medianoche).
+      allow create: if autenticado()
+        && request.resource.data.donanteID == request.auth.uid
+        && request.resource.data.estado == 'Pendiente'
+        && request.resource.data.cantidad > 0
+        && request.resource.data.fecha_vencimiento is timestamp
+        && request.resource.data.fecha_vencimiento > request.time - duration.value(1, 'd');
+      allow update, delete: if esAdmin();
+    }
+
+    // ── RF-06: padrón de beneficiarios ────────────────────────────
+    // El id del documento es el DNI: no puede haber DNI duplicados.
+    // El comensal no lee el padrón. Solo el admin lo edita; cocina solo
+    // registra las raciones servidas del día.
+    function beneficiarioValido(dni) {
+      let d = request.resource.data;
+      return dni.matches('^[0-9]{8}$')
+        && d.dni == dni
+        && d.nombres is string && d.nombres.size() > 0
+        && d.apellidos is string && d.apellidos.size() > 0
+        && d.categoria in ['Niño o niña menor de 5 años',
+                           'Gestante o madre lactante',
+                           'Adulto mayor',
+                           'Persona con discapacidad',
+                           'Paciente con TBC',
+                           'Pobreza extrema',
+                           'Por evaluar'];
+    }
+
+    // Ley N.° 29733: un registro nuevo lleva la aceptación de la persona.
+    // Los importados del padrón anterior quedan marcados con su origen.
+    function consentimientoRegistrado() {
+      let d = request.resource.data;
+      return d.get('consentimiento_datos', false) == true
+        || d.get('importado_de', '') != '';
+    }
+
+    function racionesDelDiaValidas() {
+      return soloCambia(['diaEntrega', 'racionesEntregadas'])
+        && request.resource.data.diaEntrega == diaLima()
+        && request.resource.data.racionesEntregadas is int
+        && request.resource.data.racionesEntregadas >= 0;
+    }
+
+    match /beneficiarios/{dni} {
+      allow read: if esPersonal();
+      allow create: if esAdmin() && beneficiarioValido(dni)
+        && consentimientoRegistrado();
+      allow update: if (esAdmin() && beneficiarioValido(dni))
+        || (esPersonal() && racionesDelDiaValidas());
+      allow delete: if esAdmin();
+
+      match /entregas/{dia} {
+        allow read: if esPersonal();
+        allow write: if esPersonal()
+          && request.resource.data.cantidad is int
+          && request.resource.data.cantidad >= 0;
+      }
+    }
+  }
+}
